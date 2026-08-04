@@ -1,6 +1,6 @@
 langgraph>=0.2.0
 pydantic>=2.0.0
-google-genai>=0.8.0
+google-genai>=1.51.0  # mínimo requerido para soportar modelos Gemini 3.x (thinking_level, etc.)
 requests>=2.31.0
 streamlit>=1.35.0
 pandas>=2.0.0

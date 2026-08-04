@@ -50,7 +50,7 @@ async def _generate_single_outreach(
         )
         return lead["company_name"], message
 
-    # Llamada real a Gemini 2.5 Pro
+    # Llamada real a Gemini 3.1 Pro Preview
     from google import genai
     from google.genai import types
 
@@ -83,11 +83,14 @@ REGLAS ESTRICTAS (Estilo "Ingeniero a Ingeniero"):
     response = await loop.run_in_executor(
         None,
         lambda: client.models.generate_content(
-            model="gemini-2.5-pro",
+            model="gemini-3.1-pro-preview",
             contents=prompt,
+            # Sin `temperature`: Google recomienda dejarlo en su default (1.0) para
+            # los modelos Gemini 3.x — bajarlo puede causar loops/degradación en
+            # tareas de razonamiento (no aplicaba a 2.5 Pro).
             config=types.GenerateContentConfig(
-                temperature=0.6,
                 max_output_tokens=800,
+                thinking_config=types.ThinkingConfig(thinking_level="low"),
             ),
         ),
     )
