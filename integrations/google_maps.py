@@ -51,8 +51,17 @@ def _normalize_industry(industry: str) -> str:
     return _INDUSTRY_MAPS_TERMS.get(key, industry)
 
 _TEXTSEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
-_FIELD_MASK = "places.displayName,places.websiteUri,places.editorialSummary"
+_FIELD_MASK = (
+    "places.displayName,places.websiteUri,places.editorialSummary,"
+    "places.businessStatus,places.userRatingCount"
+)
 _HTTPS_PREFIX = re.compile(r"^https?://", re.IGNORECASE)
+
+# Filtro de calidad — descarta negocios muy pequeños/informales o cerrados.
+# Umbral bajo (3 reseñas) a propósito: una planta B2B real puede tener poca
+# presencia en Maps si no atiende consumidor final; no se busca exigir
+# popularidad, solo descartar el ruido más obvio (Basic Data SKU, sin costo).
+_MIN_USER_RATING_COUNT = 3
 
 
 def search_companies(
@@ -109,6 +118,11 @@ def search_companies(
     for place in places:
         website_raw = place.get("websiteUri")
         if not website_raw:
+            continue
+
+        if place.get("businessStatus") != "OPERATIONAL":
+            continue
+        if place.get("userRatingCount", 0) < _MIN_USER_RATING_COUNT:
             continue
 
         domain = _HTTPS_PREFIX.sub("", website_raw).rstrip("/")
