@@ -35,7 +35,8 @@ st.set_page_config(
 
 # Inyectar secrets de Streamlit Cloud a variables de entorno (solo si existe secrets.toml)
 try:
-    for key in ["GEMINI_API_KEY", "GOOGLE_MAPS_API_KEY", "HUNTER_API_KEY", "HUBSPOT_ACCESS_TOKEN"]:
+    for key in ["GEMINI_API_KEY", "GOOGLE_MAPS_API_KEY", "GOOGLE_CSE_ID",
+                "HUNTER_API_KEY", "HUBSPOT_ACCESS_TOKEN"]:
         if key in st.secrets:
             os.environ[key] = st.secrets[key]
 except Exception:
@@ -72,6 +73,19 @@ with st.sidebar:
         help="Problema operativo que AIO Strategy resuelve.",
         height=100,
     )
+    lead_mode = st.radio(
+        "Modo de búsqueda",
+        options=["decision_makers", "calls"],
+        format_func=lambda x: {
+            "decision_makers": "Decisores (email / LinkedIn)",
+            "calls":           "Empresas para llamadas (solo Maps)",
+        }[x],
+        help=(
+            "Decisores: Maps → Hunter Domain Search (→ Custom Search si responde). "
+            "Empresas para llamadas: solo Google Maps, requiere teléfono; "
+            "no usa Custom Search ni Hunter y no genera outreach."
+        ),
+    )
     output_type = st.selectbox(
         "Tipo de output",
         options=["both", "report_only", "outreach_only"],
@@ -80,7 +94,25 @@ with st.sidebar:
             "report_only":   "Solo Leads (sin outreach)",
             "outreach_only": "Solo Outreach (sin búsqueda)",
         }[x],
+        disabled=lead_mode == "calls",
+        help="En modo 'Empresas para llamadas' siempre es 'Solo Leads'.",
     )
+
+    with st.expander("🔧 Filtros de Google Maps"):
+        maps_max_results = st.slider("Máx. resultados por búsqueda", 1, 20, 10)
+        maps_min_rating_count = st.number_input(
+            "Mín. reseñas en Maps", min_value=0, max_value=100, value=3,
+            help="0 = sin filtro. Plantas B2B suelen tener pocas reseñas.",
+        )
+        maps_require_operational = st.checkbox(
+            "Solo negocios operativos (OPERATIONAL)", value=True,
+        )
+    hunter_max_calls = 5
+    if lead_mode == "decision_makers":
+        hunter_max_calls = st.number_input(
+            "Máx. llamadas Hunter por intento", min_value=0, max_value=20, value=5,
+            help="Protege los créditos de Hunter (1 crédito por búsqueda con resultados).",
+        )
 
     st.divider()
     run_btn = st.button("🚀 Iniciar Prospección", type="primary", width='stretch')
@@ -105,6 +137,7 @@ with st.sidebar:
     for key, label in [
         ("GEMINI_API_KEY",        "Gemini (Copywriter)"),
         ("GOOGLE_MAPS_API_KEY",   "Google Maps"),
+        ("GOOGLE_CSE_ID",         "Custom Search (opcional)"),
         ("HUNTER_API_KEY",        "Hunter.io"),
         ("HUBSPOT_ACCESS_TOKEN",  "HubSpot"),
     ]:
@@ -115,17 +148,19 @@ with st.sidebar:
 # Lógica de ejecución
 # ---------------------------------------------------------------------------
 
-def _run_pipeline(industry, region, pain_point, output_type) -> AgentState:
+def _run_pipeline(industry, region, pain_point, output_type, **options) -> AgentState:
     criteria = LeadGenerationTarget(
         industry=industry,
         region=region,
         pain_point=pain_point,
         output_type=output_type,
+        **options,
     )
     initial_state: AgentState = {
         "target_criteria":  criteria,
         "next_step":        "",
         "plan_logs":        [],
+        "api_logs":         [],
         "leads":            [],
         "outreach_drafts":  {},
         "search_attempts":  0,
@@ -138,7 +173,14 @@ def _run_pipeline(industry, region, pain_point, output_type) -> AgentState:
 if run_btn:
     with st.spinner("Buscando empresas, enriqueciendo contactos y generando outreach..."):
         try:
-            result = _run_pipeline(industry, region, pain_point, output_type)
+            result = _run_pipeline(
+                industry, region, pain_point, output_type,
+                lead_mode=lead_mode,
+                maps_max_results=int(maps_max_results),
+                maps_min_rating_count=int(maps_min_rating_count),
+                maps_require_operational=maps_require_operational,
+                hunter_max_calls=int(hunter_max_calls),
+            )
             st.session_state["result"] = result
             # Inicializar drafts editables con los generados
             st.session_state["edited_drafts"] = dict(result.get("outreach_drafts", {}))
@@ -176,6 +218,10 @@ if "result" in st.session_state:
     if result.get("error_message"):
         st.warning(f"⚠️ {result['error_message']}")
 
+    api_errors = [l for l in result.get("api_logs", []) if "❌" in l and not l.lstrip().startswith("↳")]
+    if api_errors and result["leads"]:
+        st.info(f"ℹ️ {len(api_errors)} API(s) reportaron errores en esta corrida — ver pestaña Audit Log.")
+
     st.divider()
 
     # --- Tabs ---
@@ -187,9 +233,17 @@ if "result" in st.session_state:
         if not leads:
             st.info("No se encontraron leads calificados con los criterios actuales.")
         else:
-            df = pd.DataFrame(leads).rename(columns={
+            df = pd.DataFrame(leads)
+            if "phone" not in df.columns:
+                df["phone"] = None
+            # Teléfono junto a la Web para que quede visible sin hacer scroll
+            cols = ["company_name", "website", "phone"] + [
+                c for c in df.columns if c not in ("company_name", "website", "phone")
+            ]
+            df = df[cols].rename(columns={
                 "company_name":        "Empresa",
                 "website":             "Web",
+                "phone":               "Teléfono",
                 "estimated_employees": "Empleados",
                 "detected_signals":    "Señales detectadas",
                 "contact_name":        "Contacto",
@@ -200,6 +254,7 @@ if "result" in st.session_state:
             # Sin fuente real de headcount conectada (ver TODO en lead_finder.py) —
             # el pipeline solo produce 0. Mostrarlo tal cual se lee como dato real.
             df["Empleados"] = df["Empleados"].replace(0, "N/D")
+            df["Teléfono"] = df["Teléfono"].fillna("N/D")
             st.dataframe(df, width='stretch', hide_index=True)
 
             # Descarga CSV
@@ -255,6 +310,18 @@ if "result" in st.session_state:
 
     # TAB 3 — AUDIT LOG
     with tab_audit:
+        st.subheader("Decisiones del Planner")
         st.caption("Cada línea es una decisión del Planner Supervisor.")
         for i, log in enumerate(result["plan_logs"], 1):
             st.write(f"**[{i}]** {log}")
+
+        st.subheader("Estado de APIs")
+        st.caption(
+            "Status de cada API por intento (OK, ZERO_RESULTS, REQUEST_DENIED, "
+            "OVER_QUERY_LIMIT…), mensaje de error y consulta exacta enviada."
+        )
+        api_logs = result.get("api_logs", [])
+        if api_logs:
+            st.code("\n".join(api_logs), language=None, wrap_lines=True)
+        else:
+            st.write("Sin llamadas a APIs registradas.")

@@ -76,6 +76,7 @@ async def main():
         "target_criteria":  criteria,
         "next_step":        "",
         "plan_logs":        [],
+        "api_logs":         [],
         "leads":            [],
         "outreach_drafts":  {},
         "search_attempts":  0,
@@ -103,10 +104,15 @@ async def main():
     for i, log in enumerate(final_state["plan_logs"], 1):
         print(f"  [{i}] {log}")
 
+    print("\n--- ESTADO DE APIs ---")
+    for log in final_state.get("api_logs", []):
+        print(f"  {log}")
+
     print("\n--- LEADS CALIFICADOS ---")
     for lead in final_state["leads"]:
         print(f"\n  🏭 {lead['company_name']}")
         print(f"     Web:      {lead['website']}")
+        print(f"     Teléfono: {lead.get('phone') or 'N/D'}")
         print(f"     Empleados: ~{lead['estimated_employees']}")
         print(f"     Contacto:  {lead.get('contact_name')} — {lead.get('contact_role')}")
         print(f"     Email:     {lead.get('contact_email')}")
