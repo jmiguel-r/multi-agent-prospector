@@ -8,7 +8,7 @@ Dado un criterio de prospección, el sistema:
 1. Encuentra empresas físicas en la región (Google Maps)
 2. Enriquece cada empresa con el tomador de decisión (Hunter Domain Search — estrategia Zero Cost)
    — o, en modo "Empresas para llamadas", entrega solo empresas con teléfono (solo Maps)
-3. Genera mensajes de outreach personalizados "ingeniero a ingeniero" (Gemini 2.5 Pro)
+3. Genera mensajes de outreach personalizados "ingeniero a ingeniero" (Gemini, modelo configurable vía `GEMINI_MODEL`)
 
 ## Arquitectura — Patrón Supervisor Puro (LangGraph)
 ```
@@ -24,15 +24,15 @@ El Planner es el ÚNICO punto de decisión. Ningún agente enruta directamente a
 | `main.py` | ✅ Completo | Grafo ensamblado y probado end-to-end |
 | `planner.py` | ✅ Completo | Routing determinista, no requiere LLM |
 | `lead_finder.py` | ✅ Completo | Maps → Pre-Hunter → Hunter Domain Search → CSE opcional → Email Finder; modo `calls`; registra estado de cada API en `api_logs` |
-| `copywriter.py` | ✅ Completo | Async, usa Gemini 2.5 Pro, fallback sin API key |
+| `copywriter.py` | ✅ Completo | Async, Gemini (`GEMINI_MODEL`, default estable `gemini-2.5-pro`), fallback sin key o ante cualquier error (p. ej. 404 de modelo); no invoca Gemini en modo `calls` |
 | `app.py` | ✅ Completo | Streamlit UI: tabla de leads, drafts editables, export a HubSpot |
 | `integrations/google_maps.py` | ✅ Completo | Places API (New) — filtros configurables, teléfono, consulta distinta por intento, nunca lanza: reporta status |
 | `integrations/api_status.py` | ✅ Completo | `ApiStatus`/`ApiTally`: status normalizado (OK, ZERO_RESULTS, REQUEST_DENIED, OVER_QUERY_LIMIT…) + `redact()` de claves |
 | `integrations/hunter.py` | ✅ Completo | `find_public_contact()` (0 créditos) + `find_decision_maker()` (Domain Search, caché por dominio) + `enrich_with_hunter()` (Email Finder) |
 | `integrations/hubspot.py` | ✅ Completo | `push_leads_to_hubspot()`: upsert contacto + nota con draft; tolerante a fallos por lead |
 | `integrations/apollo.py` | 🗄 Deprecado | Reemplazado por Hunter.io — conservado como referencia histórica |
-| `tests/test_pipeline.py` | ✅ Completo | 17 tests verdes: validación, routing, filtro de calidad, e2e |
-| `tests/test_api_failures.py` | ✅ Completo | Errores de API, cero resultados, CSE 403, Domain Search, modo llamadas, Gemini |
+| `tests/test_pipeline.py` | ✅ Completo | Tests verdes: validación, routing, filtro de calidad, e2e |
+| `tests/test_api_failures.py` | ✅ Completo | Errores de API, cero resultados, CSE 403, Domain Search, modo llamadas, Gemini (error, 404 de modelo, modo llamadas sin Gemini) |
 
 ## Reglas de arquitectura — NO cambiar sin revisar el diseño
 
@@ -68,7 +68,8 @@ El Planner es el ÚNICO punto de decisión. Ningún agente enruta directamente a
 ## Variables de entorno requeridas
 
 ```bash
-GEMINI_API_KEY=...        # Copywriter — Gemini 2.5 Pro
+GEMINI_API_KEY=...        # Copywriter
+GEMINI_MODEL=...          # OPCIONAL — default `gemini-2.5-pro` (estable, nunca "preview")
 GOOGLE_MAPS_API_KEY=...   # integrations/google_maps.py + _find_contact_name() en lead_finder.py
 GOOGLE_CSE_ID=...         # OPCIONAL — Custom Search (LinkedIn). Respondía 403 en dic 2026
 HUNTER_API_KEY=...        # integrations/hunter.py — Domain Search + Email Finder
@@ -83,7 +84,7 @@ y estrategia "Zero Cost" que protege créditos con scraping previo.
 Sin estas claves el sistema degrada graciosamente:
 - Sin `GOOGLE_CSE_ID` (o si responde REQUEST_DENIED/OVER_QUERY_LIMIT): CSE se omite el resto del intento; el decisor viene de Hunter Domain Search.
 - Sin `HUNTER_API_KEY`: se activa `_enrich_mock()` (fallback hard-coded para tests).
-- Sin `GEMINI_API_KEY`: el Copywriter usa un template de fallback.
+- Sin `GEMINI_API_KEY`, o si Gemini falla (modelo inexistente, cuota, red): el Copywriter usa el template de fallback y registra el error en `api_logs`.
 
 ## Único mock restante
 

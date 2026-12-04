@@ -61,7 +61,7 @@ def _state(attempts=0, **criteria):
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for k in ("GOOGLE_MAPS_API_KEY", "GOOGLE_CSE_ID", "HUNTER_API_KEY", "GEMINI_API_KEY"):
+    for k in ("GOOGLE_MAPS_API_KEY", "GOOGLE_CSE_ID", "HUNTER_API_KEY", "GEMINI_API_KEY", "GEMINI_MODEL"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("GOOGLE_MAPS_API_KEY", FAKE_MAPS_KEY)
     monkeypatch.setattr("lead_finder.find_public_contact", lambda *a, **kw: None)
@@ -376,3 +376,64 @@ class TestPlannerAndCopywriterDiagnostics:
         log = "\n".join(out["api_logs"])
         assert "REQUEST_DENIED" in log and "Planta A" in log
         assert "fake-gemini-key-SECRET" not in log
+
+    @pytest.mark.asyncio
+    async def test_gemini_model_404_falls_back_and_is_logged(self, monkeypatch):
+        """Modelo retirado/inexistente (404 NOT_FOUND) → fallback + error en Audit Log."""
+        from copywriter import copywriter_node
+        import google.genai
+        from google.genai import errors
+
+        retired = "gemini-3.1-pro-preview"
+        body = {"error": {"code": 404, "status": "NOT_FOUND",
+                          "message": f"models/{retired} is not found for API version v1, "
+                                     "or is not supported for generateContent."}}
+        seen = {}
+
+        class FakeModels:
+            def generate_content(self, **kw):
+                seen["model"] = kw["model"]
+                raise errors.ClientError(404, body)
+
+        class FakeClient:
+            def __init__(self, api_key=None):
+                self.models = FakeModels()
+
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key-SECRET")
+        monkeypatch.setenv("GEMINI_MODEL", retired)
+        monkeypatch.setattr(google.genai, "Client", FakeClient)
+        st = _state()
+        st["leads"] = [{"company_name": "Planta A", "contact_name": None, "contact_role": None,
+                        "detected_signals": "Maquinado CNC"}]
+        out = await copywriter_node(st)
+        assert seen["model"] == retired                       # respeta GEMINI_MODEL
+        assert "AIO Strategy" in out["outreach_drafts"]["Planta A"]  # template de fallback
+        log = "\n".join(out["api_logs"])
+        assert "NOT_FOUND" in log and retired in log and "fallback" in log
+        assert "fake-gemini-key-SECRET" not in log
+
+    def test_gemini_model_default_is_stable_and_configurable(self, monkeypatch):
+        from copywriter import get_gemini_model, DEFAULT_GEMINI_MODEL
+        assert "preview" not in DEFAULT_GEMINI_MODEL and "exp" not in DEFAULT_GEMINI_MODEL
+        assert get_gemini_model() == DEFAULT_GEMINI_MODEL
+        monkeypatch.setenv("GEMINI_MODEL", "  gemini-x-test  ")
+        assert get_gemini_model() == "gemini-x-test"
+
+    @pytest.mark.asyncio
+    async def test_calls_mode_never_invokes_gemini(self, monkeypatch):
+        from copywriter import copywriter_node
+        import google.genai
+
+        def boom(*a, **kw):
+            raise AssertionError("Gemini no debe invocarse en modo llamadas")
+
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key-SECRET")
+        monkeypatch.setattr(google.genai, "Client", boom)
+        st = _state(lead_mode="calls")
+        st["leads"] = [{"company_name": "Planta A", "contact_name": None, "contact_role": None,
+                        "detected_signals": "Maquinado CNC", "phone": "+52 442 000 0000"}]
+        out = await copywriter_node(st)
+        assert out["outreach_drafts"] == {}
+        assert "SKIPPED" in out["api_logs"][0]
+        # y el Planner nunca enruta a copywriter en modo llamadas
+        assert planner_node(st)["next_step"] == "END"

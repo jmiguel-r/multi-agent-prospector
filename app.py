@@ -9,6 +9,7 @@ Deploy:
     2. Conectar en streamlit.io/cloud → seleccionar repo → main file: app.py
     3. Agregar secrets en Streamlit Cloud (Settings → Secrets):
        GEMINI_API_KEY = "..."
+       GEMINI_MODEL = "gemini-2.5-pro"   # opcional — default estable en copywriter.py
        GOOGLE_MAPS_API_KEY = "..."
        HUNTER_API_KEY = "..."
        HUBSPOT_ACCESS_TOKEN = "..."
@@ -35,7 +36,7 @@ st.set_page_config(
 
 # Inyectar secrets de Streamlit Cloud a variables de entorno (solo si existe secrets.toml)
 try:
-    for key in ["GEMINI_API_KEY", "GOOGLE_MAPS_API_KEY", "GOOGLE_CSE_ID",
+    for key in ["GEMINI_API_KEY", "GEMINI_MODEL", "GOOGLE_MAPS_API_KEY", "GOOGLE_CSE_ID",
                 "HUNTER_API_KEY", "HUBSPOT_ACCESS_TOKEN"]:
         if key in st.secrets:
             os.environ[key] = st.secrets[key]
