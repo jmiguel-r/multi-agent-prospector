@@ -18,37 +18,50 @@ import asyncio
 from typing import Dict, Any, Optional
 
 from state import AgentState
+from integrations.api_status import ApiStatus, ApiTally, from_exception
+
+GEMINI_MODEL = "gemini-3.1-pro-preview"
+GEMINI_API   = f"Gemini ({GEMINI_MODEL})"
 
 
 # ---------------------------------------------------------------------------
 # GENERACIÓN — Una llamada asíncrona por lead
 # ---------------------------------------------------------------------------
 
+def _fallback_message(lead: Dict[str, Any], pain_point: str) -> str:
+    """Template determinista — no requiere API key."""
+    saludo = lead["contact_name"] or f"Equipo de Ingeniería de {lead['company_name']}"
+    return (
+        f"{saludo},\n\n"
+        f"Le escribo tras revisar los indicadores de manufactura en plantas dedicadas a "
+        f"{lead['detected_signals'].lower()} en la región de Querétaro. "
+        f"Específicamente, {pain_point.lower()} es un desafío recurrente que impacta "
+        f"directamente en los tiempos de ciclo y en el índice de scrap en líneas como la suya.\n\n"
+        f"Actualmente apoyamos a plantas metalmecánicas en el Bajío a reducir estos desvíos "
+        f"mediante integración modular de automatización de procesos. "
+        f"¿Tiene sentido que le comparta una hoja técnica con casos de éxito "
+        f"implementados en plantas similares en Querétaro?\n\n"
+        f"Saludos, AIO Strategy"
+    )
+
+
 async def _generate_single_outreach(
     lead: Dict[str, Any],
     pain_point: str,
     use_mock: bool = False,
-) -> tuple[str, str]:
-    """Genera el copy para UN lead. Devuelve (company_name, mensaje)."""
-
+) -> tuple[str, str, ApiStatus]:
+    """
+    Genera el copy para UN lead. Devuelve (company_name, mensaje, estado de Gemini).
+    Si Gemini falla o responde vacío, usa el template de fallback y lo reporta.
+    """
     saludo = lead["contact_name"] or f"Equipo de Ingeniería de {lead['company_name']}"
     role_ctx = f"en su rol de {lead['contact_role']}" if lead.get("contact_role") else ""
+    query = f"model={GEMINI_MODEL} lead=\"{lead['company_name']}\""
 
     if use_mock:
-        # Template determinista — no requiere API key
-        message = (
-            f"{saludo},\n\n"
-            f"Le escribo tras revisar los indicadores de manufactura en plantas dedicadas a "
-            f"{lead['detected_signals'].lower()} en la región de Querétaro. "
-            f"Específicamente, {pain_point.lower()} es un desafío recurrente que impacta "
-            f"directamente en los tiempos de ciclo y en el índice de scrap en líneas como la suya.\n\n"
-            f"Actualmente apoyamos a plantas metalmecánicas en el Bajío a reducir estos desvíos "
-            f"mediante integración modular de automatización de procesos. "
-            f"¿Tiene sentido que le comparta una hoja técnica con casos de éxito "
-            f"implementados en plantas similares en Querétaro?\n\n"
-            f"Saludos, AIO Strategy"
-        )
-        return lead["company_name"], message
+        return (lead["company_name"], _fallback_message(lead, pain_point),
+                ApiStatus(GEMINI_API, "NO_KEY", query=query,
+                          message="GEMINI_API_KEY no definida → template de fallback"))
 
     # Llamada real a Gemini 3.1 Pro Preview
     from google import genai
@@ -77,24 +90,40 @@ REGLAS ESTRICTAS (Estilo "Ingeniero a Ingeniero"):
 4. IDIOMA: Español de México, industrial y profesional.
 """
 
-    client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
-
-    loop = asyncio.get_event_loop()
-    response = await loop.run_in_executor(
-        None,
-        lambda: client.models.generate_content(
-            model="gemini-3.1-pro-preview",
+    try:
+        client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+        loop = asyncio.get_running_loop()
+        response = await loop.run_in_executor(
+            None,
+            lambda: client.models.generate_content(
+                model=GEMINI_MODEL,
             contents=prompt,
-            # Sin `temperature`: Google recomienda dejarlo en su default (1.0) para
-            # los modelos Gemini 3.x — bajarlo puede causar loops/degradación en
-            # tareas de razonamiento (no aplicaba a 2.5 Pro).
-            config=types.GenerateContentConfig(
-                max_output_tokens=800,
-                thinking_config=types.ThinkingConfig(thinking_level="low"),
+                # Sin `temperature`: Google recomienda dejarlo en su default (1.0) para
+                # los modelos Gemini 3.x — bajarlo puede causar loops/degradación en
+                # tareas de razonamiento (no aplicaba a 2.5 Pro).
+                config=types.GenerateContentConfig(
+                    max_output_tokens=800,
+                    thinking_config=types.ThinkingConfig(thinking_level="low"),
+                ),
             ),
-        ),
-    )
-    return lead["company_name"], response.text
+        )
+    except Exception as exc:
+        st = from_exception(GEMINI_API, exc, query)
+        st.message += " → template de fallback"
+        return lead["company_name"], _fallback_message(lead, pain_point), st
+
+    text = getattr(response, "text", None)
+    if not text:
+        finish = None
+        try:
+            finish = response.candidates[0].finish_reason
+        except Exception:
+            pass
+        return (lead["company_name"], _fallback_message(lead, pain_point),
+                ApiStatus(GEMINI_API, "EMPTY_RESPONSE", query=query,
+                          message=f"finish_reason={finish} → template de fallback"))
+
+    return lead["company_name"], text, ApiStatus(GEMINI_API, "OK", query=query, count=1)
 
 
 # ---------------------------------------------------------------------------
@@ -110,7 +139,8 @@ async def copywriter_node(state: AgentState) -> Dict[str, Any]:
 
     if not leads:
         print("  Sin leads en el estado — omitiendo generación.")
-        return {"outreach_drafts": {}}
+        return {"outreach_drafts": {},
+                "api_logs": [f"⚪ {GEMINI_API}: SKIPPED · sin leads en el estado"]}
 
     if use_mock:
         print("  GEMINI_API_KEY no detectada → usando template de fallback.")
@@ -122,7 +152,14 @@ async def copywriter_node(state: AgentState) -> Dict[str, Any]:
     ]
     results = await asyncio.gather(*tasks)
 
-    outreach_drafts = {company: message for company, message in results}
+    outreach_drafts = {company: message for company, message, _ in results}
+
+    tally = ApiTally(GEMINI_API)
+    for _, _, st in results:
+        tally.add(st)
+    api_logs = [f"[Copywriter] {line}" for line in tally.to_logs()]
+    for line in api_logs:
+        print("  " + line)
 
     print(f"  {len(outreach_drafts)} mensaje(s) generado(s).")
-    return {"outreach_drafts": outreach_drafts}
+    return {"outreach_drafts": outreach_drafts, "api_logs": api_logs}

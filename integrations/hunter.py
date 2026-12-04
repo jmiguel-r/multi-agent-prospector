@@ -2,8 +2,9 @@
 integrations/hunter.py — Hunter.io Email Finder API
 
 Contrato público:
-    enrich_with_hunter(domain, first_name, last_name) -> Dict
-    find_public_contact(domain) -> str | None  (Pre-Hunter, zero créditos)
+    find_public_contact(domain) -> str | None              (Pre-Hunter, 0 créditos)
+    find_decision_maker(domain) -> (persona | None, ApiStatus)  (Domain Search, 1 crédito)
+    enrich_with_hunter(domain, first_name, last_name) -> Dict    (Email Finder, 1 crédito)
 
 Estrategia "Zero Cost" (Defensa de Créditos):
     1. find_public_contact()  — scraping básico del sitio web / snippet de Maps.
@@ -20,9 +21,10 @@ Tier gratuito: 25 Email Finder requests / mes.
 import os
 import re
 import requests
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
 
-HUNTER_API_KEY   = os.getenv("HUNTER_API_KEY")
+from integrations.api_status import ApiStatus, from_exception, from_response
+
 _EMAIL_FINDER_URL = "https://api.hunter.io/v2/email-finder"
 _DOMAIN_SEARCH_URL = "https://api.hunter.io/v2/domain-search"
 
@@ -76,7 +78,93 @@ def find_public_contact(domain: str, snippet: str = "") -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
-# PASO 2 — Hunter Email Finder (solo si el lead califica y no hay correo público)
+# PASO 2 — Hunter Domain Search: encontrar al tomador de decisión por dominio
+# ---------------------------------------------------------------------------
+
+DOMAIN_SEARCH_API = "Hunter Domain Search"
+EMAIL_FINDER_API  = "Hunter Email Finder"
+
+# Caché por proceso: un mismo dominio no vuelve a gastar crédito en reintentos
+# del Planner ni en corridas posteriores. Solo se cachean respuestas válidas.
+_DOMAIN_SEARCH_CACHE: Dict[str, Tuple[Optional[Dict[str, Any]], ApiStatus]] = {}
+
+_SENIORITY_SCORE = {"executive": 3, "senior": 2}
+_DEPARTMENT_SCORE = {"executive": 2, "management": 2, "operations": 1}
+_TITLE_KEYWORDS = (
+    "director", "gerente", "ceo", "owner", "dueño", "propietario", "fundador",
+    "founder", "presidente", "planta", "plant", "operaciones", "operations",
+    "producción", "produccion", "manufactura", "general",
+)
+
+
+def _decision_maker_score(person: Dict[str, Any]) -> float:
+    score = _SENIORITY_SCORE.get(person.get("seniority") or "", 0)
+    score += _DEPARTMENT_SCORE.get(person.get("department") or "", 0)
+    position = (person.get("position") or "").lower()
+    if any(k in position for k in _TITLE_KEYWORDS):
+        score += 2
+    return score + (person.get("confidence") or 0) / 100
+
+
+def _hunter_headers() -> Dict[str, str]:
+    # Clave en header (no en la URL) para que nunca aparezca en logs ni excepciones
+    return {"X-API-KEY": os.getenv("HUNTER_API_KEY") or ""}
+
+
+def find_decision_maker(domain: str) -> Tuple[Optional[Dict[str, Any]], ApiStatus]:
+    """
+    Busca al tomador de decisión de una empresa con Hunter Domain Search.
+
+    Documentación: https://hunter.io/api-documentation/v2#domain-search
+    Costo: 1 crédito por llamada que devuelve resultados (0 si no hay resultados).
+
+    Returns:
+        (persona | None, ApiStatus)
+        persona = {"name", "role", "email", "confidence", "linkedin"}
+    """
+    query = f"domain={domain}&type=personal&limit=10"
+    if not os.getenv("HUNTER_API_KEY"):
+        return None, ApiStatus(DOMAIN_SEARCH_API, "NO_KEY", query=query)
+
+    if domain in _DOMAIN_SEARCH_CACHE:
+        return _DOMAIN_SEARCH_CACHE[domain]
+
+    try:
+        resp = requests.get(
+            _DOMAIN_SEARCH_URL,
+            params={"domain": domain, "type": "personal", "limit": 10},
+            headers=_hunter_headers(),
+            timeout=10,
+        )
+    except Exception as exc:
+        return None, from_exception(DOMAIN_SEARCH_API, exc, query)
+
+    if resp.status_code != 200:
+        return None, from_response(DOMAIN_SEARCH_API, resp, query)
+
+    try:
+        emails = (resp.json().get("data") or {}).get("emails") or []
+    except Exception as exc:
+        return None, from_exception(DOMAIN_SEARCH_API, exc, query)
+
+    status = from_response(DOMAIN_SEARCH_API, resp, query, count=len(emails))
+    person = None
+    if emails:
+        best = max(emails, key=_decision_maker_score)
+        name = " ".join(p for p in (best.get("first_name"), best.get("last_name")) if p) or None
+        person = {
+            "name":       name,
+            "role":       best.get("position"),
+            "email":      best.get("value"),
+            "confidence": best.get("confidence") or 0,
+            "linkedin":   best.get("linkedin"),
+        }
+    _DOMAIN_SEARCH_CACHE[domain] = (person, status)
+    return person, status
+
+
+# ---------------------------------------------------------------------------
+# PASO 3 — Hunter Email Finder (cuando ya hay nombre, p. ej. desde Custom Search)
 # ---------------------------------------------------------------------------
 
 def enrich_with_hunter(
@@ -90,42 +178,41 @@ def enrich_with_hunter(
 
     Documentación: https://hunter.io/api-documentation/v2#email-finder
 
-    Args:
-        domain:     Dominio de la empresa (ej. "metalurgicamarques.mx")
-        first_name: Nombre del contacto  (ej. "Carlos")
-        last_name:  Apellido del contacto (ej. "Mendoza")
-
     Returns:
         {
             "email":      str | None,  # correo encontrado
             "confidence": int,         # score 0-100 (usar solo si >= 70)
             "linkedin":   str | None,  # perfil LinkedIn si Hunter lo extrae
+            "status":     ApiStatus,   # estado de la llamada (para el Audit Log)
         }
     """
-    api_key = os.getenv("HUNTER_API_KEY")
-    url = (
-        f"{_EMAIL_FINDER_URL}"
-        f"?domain={domain}"
-        f"&first_name={first_name}"
-        f"&last_name={last_name}"
-        f"&api_key={api_key}"
-    )
+    query = f"domain={domain}&first_name={first_name}&last_name={last_name}"
+    empty: Dict[str, Any] = {"email": None, "confidence": 0, "linkedin": None}
+
+    if not os.getenv("HUNTER_API_KEY"):
+        return {**empty, "status": ApiStatus(EMAIL_FINDER_API, "NO_KEY", query=query)}
 
     try:
-        response = requests.get(url, timeout=5)
-        if response.status_code == 200:
-            data = response.json().get("data", {})
-            return {
-                "email":      data.get("email"),
-                "confidence": data.get("score", 0),
-                "linkedin":   data.get("linkedin"),
-            }
-        if response.status_code == 429:
-            print("Hunter.io: límite de créditos alcanzado (429). Usando None.")
-    except Exception as e:
-        print(f"Error de conexión con Hunter.io: {e}")
+        response = requests.get(
+            _EMAIL_FINDER_URL,
+            params={"domain": domain, "first_name": first_name, "last_name": last_name},
+            headers=_hunter_headers(),
+            timeout=10,
+        )
+    except Exception as exc:
+        return {**empty, "status": from_exception(EMAIL_FINDER_API, exc, query)}
 
-    return {"email": None, "confidence": 0, "linkedin": None}
+    if response.status_code != 200:
+        return {**empty, "status": from_response(EMAIL_FINDER_API, response, query)}
+
+    data = response.json().get("data") or {}
+    return {
+        "email":      data.get("email"),
+        "confidence": data.get("score") or 0,
+        "linkedin":   data.get("linkedin"),
+        "status":     from_response(EMAIL_FINDER_API, response, query,
+                                    count=1 if data.get("email") else 0),
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -37,6 +37,24 @@ class LeadGenerationTarget(BaseModel):
         description="Qué debe producir el sistema."
     )
 
+    # Modo de búsqueda
+    lead_mode: Literal["decision_makers", "calls"] = Field(
+        default="decision_makers",
+        description=(
+            "'decision_makers': Maps → Hunter Domain Search (→ Custom Search opcional), "
+            "requiere email o LinkedIn. 'calls': solo Maps, requiere teléfono "
+            "(sin Custom Search ni Hunter, sin outreach)."
+        ),
+    )
+
+    # Filtros de Google Maps (configurables desde la UI)
+    maps_max_results: int = Field(default=10, ge=1, le=20)
+    maps_min_rating_count: int = Field(default=3, ge=0)
+    maps_require_operational: bool = Field(default=True)
+
+    # Protección de créditos de Hunter (Domain Search + Email Finder por intento)
+    hunter_max_calls: int = Field(default=2, ge=0)  # plan gratuito Hunter: 25 créditos/mes
+
 
 # ---------------------------------------------------------------------------
 # INTERNAL DATA MODEL — Un lead calificado con enriquecimiento en cascada
@@ -52,6 +70,7 @@ class LeadInfo(TypedDict):
     contact_role: Optional[str]        # "Gerente de Planta" (Apollo)
     contact_email: Optional[str]       # email directo del tomador de decisión (Apollo)
     linkedin_profile: Optional[str]    # URL perfil LinkedIn (Apollo)
+    phone: Optional[str]               # teléfono de Google Maps (nationalPhoneNumber)
 
 
 # ---------------------------------------------------------------------------
@@ -65,6 +84,7 @@ class AgentState(TypedDict):
     # 2. Control del Planner (Supervisor)
     next_step: str                            # "lead_finder" | "copywriter" | "END"
     plan_logs: Annotated[list[str], add]      # auditoría de cada decisión
+    api_logs: Annotated[list[str], add]       # estado de cada API (status, error, consulta)
 
     # 3. Datos compartidos entre agentes
     leads: Annotated[List[LeadInfo], add]     # Lead Finder acumula aquí
