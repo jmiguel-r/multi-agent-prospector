@@ -107,11 +107,11 @@ with st.sidebar:
         maps_require_operational = st.checkbox(
             "Solo negocios operativos (OPERATIONAL)", value=True,
         )
-    hunter_max_calls = 5
+    hunter_max_calls = 2
     if lead_mode == "decision_makers":
         hunter_max_calls = st.number_input(
-            "Máx. llamadas Hunter por intento", min_value=0, max_value=20, value=5,
-            help="Protege los créditos de Hunter (1 crédito por búsqueda con resultados).",
+            "Máx. llamadas Hunter por intento", min_value=0, max_value=20, value=2,
+            help="Protege los créditos de Hunter (1 crédito por búsqueda con resultados; plan gratuito = 25/mes). Máx. por corrida = este valor × 3 intentos.",
         )
 
     st.divider()

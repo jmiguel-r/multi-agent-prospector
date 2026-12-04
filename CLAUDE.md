@@ -101,7 +101,7 @@ Google Maps Places API (New)
 Pre-Hunter scraping (find_public_contact)
     ↓  correo público si existe (0 créditos)
 Hunter Domain Search (dominio de Maps)
-    ↓  decisor: nombre, puesto, email, LinkedIn (tope hunter_max_calls por intento)
+    ↓  decisor: nombre, puesto, email, LinkedIn (tope hunter_max_calls por intento, default 2 → máx. 6 créditos por corrida; plan gratuito = 25/mes)
 Google Custom Search → LinkedIn   [OPCIONAL, solo si responde bien]
     ↓  nombre/rol si Hunter no encontró decisor
 Hunter.io Email Finder

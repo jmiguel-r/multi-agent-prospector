@@ -223,7 +223,7 @@ def lead_finder_node(state: AgentState) -> Dict[str, Any]:
     tallies   = [hunter_ds, cse, hunter_ef]
 
     use_mock      = not bool(os.getenv("HUNTER_API_KEY"))
-    hunter_budget = getattr(criteria, "hunter_max_calls", 5)
+    hunter_budget = getattr(criteria, "hunter_max_calls", 2)
     hunter_calls  = 0
     hunter_ok     = not use_mock
     cse_ok        = True

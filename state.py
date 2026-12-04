@@ -53,7 +53,7 @@ class LeadGenerationTarget(BaseModel):
     maps_require_operational: bool = Field(default=True)
 
     # Protección de créditos de Hunter (Domain Search + Email Finder por intento)
-    hunter_max_calls: int = Field(default=5, ge=0)
+    hunter_max_calls: int = Field(default=2, ge=0)  # plan gratuito Hunter: 25 créditos/mes
 
 
 # ---------------------------------------------------------------------------
